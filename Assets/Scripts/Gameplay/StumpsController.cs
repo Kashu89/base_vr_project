@@ -116,6 +116,38 @@ public class StumpsController : MonoBehaviour
         _resetRoutine = StartCoroutine(AutoResetAfterDelay());
     }
 
+    /// <summary>
+    /// Called by WicketKeeperController when the keeper swipes the bails off for a Stumping or Run-Out.
+    /// </summary>
+    public void BreakBails(string dismissalBanner = "OUT! STUMPED")
+    {
+        TriggerKeeperDismissal(dismissalBanner);
+    }
+
+    public void TriggerKeeperDismissal(string dismissalBanner = "OUT! STUMPED")
+    {
+        if (!isBattingEnd || _broken) return;
+        _broken = true;
+
+        foreach (var piece in _pieces)
+        {
+            if (piece.rb == null) continue;
+            piece.rb.isKinematic = false;
+            bool isBail = piece.transform != null && piece.transform.name.Contains("Bail");
+            Vector3 swipeDir = new Vector3(Random.Range(-1.4f, 1.4f), isBail ? Random.Range(2.4f, 4.0f) : Random.Range(0.8f, 1.8f), Random.Range(1.2f, 2.8f));
+            piece.rb.AddForce(swipeDir * (isBail ? 1.8f : 2.6f), ForceMode.Impulse);
+            piece.rb.AddTorque(Random.insideUnitSphere * 10f, ForceMode.Impulse);
+        }
+
+        if (CricketGameManager.Instance != null)
+        {
+            CricketGameManager.Instance.RegisterWicket(dismissalBanner);
+        }
+
+        if (_resetRoutine != null) StopCoroutine(_resetRoutine);
+        _resetRoutine = StartCoroutine(AutoResetAfterDelay());
+    }
+
     private IEnumerator AutoResetAfterDelay()
     {
         yield return new WaitForSeconds(autoResetDelay);

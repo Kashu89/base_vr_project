@@ -30,10 +30,18 @@ public class BallSpawner : MonoBehaviour
 
     public enum SwingType
     {
-        None,
-        Outswing,   // Moves away from batsman's off-side
-        Inswing,    // Moves into batsman's body/pads
-        ReverseSwing
+        None = 0,
+        Outswing = 1,       // Fast: Drifts away from RHB
+        Inswing = 2,        // Fast: Volleys inward toward RHB
+        ReverseSwing = 3,   // Fast: Late, sharp aerodynamic swing
+        Incutter = 4,       // Fast: Moves sharply inward only after hitting pitch
+        Outcutter = 5,      // Fast: Deviates outward only after hitting pitch
+        SeamStraight = 6,   // Fast: Hit-the-deck straight seam
+        OffSpin = 7,        // Spin: Sharp turn from off-side into RHB
+        LegSpin = 8,        // Spin: Turns away from RHB toward off-side
+        Googly = 9,         // Spin: Looks like leg-spin, turns inward like off-break
+        Flipper = 10,       // Spin: Backspin skids low and faster off pitch
+        TopSpin = 11        // Spin: Dips in flight and bounces higher
     }
 
     [Header("Ball Prefab & Spawn Socket")]
@@ -55,6 +63,8 @@ public class BallSpawner : MonoBehaviour
     public DeliveryLine deliveryLine = DeliveryLine.OutsideOff;
     [Tooltip("If enabled, varies Line and Length organically around the pitch each delivery.")]
     public bool randomizeLineAndLength = true;
+    [Tooltip("Restricts all deliveries to the Wicket-to-Offside corridor (middle stump to outside-off) for both RHB and LHB.")]
+    public bool restrictToWicketOffsideCorridor = true;
     [Tooltip("Additional manual lateral offset (meters) applied after handedness mirroring.")]
     [Range(-0.5f, 0.5f)]
     public float lineOffset = 0.0f;
@@ -190,13 +200,16 @@ public class BallSpawner : MonoBehaviour
         rb.linearVelocity = Vector3.zero;
         ballObj.GetComponent<Collider>().enabled = true;
 
-        // Compute varied delivery speed (km/h -> m/s)
+        // Compute varied delivery speed (km/h -> m/s) while enforcing Fast (>=100) vs Spin (<=100) constraints
+        bool isSpinClass = IsSpinDelivery(swingType);
+        float minAllowedKmh = isSpinClass ? 75f : 105f;
+        float maxAllowedKmh = isSpinClass ? 98f : 158f;
         float actualSpeedKmh = Mathf.Clamp(
             deliverySpeedKmh + Random.Range(-paceVariationKmh, paceVariationKmh),
-            70f, 162f);
+            minAllowedKmh, maxAllowedKmh);
         float speedMs = actualSpeedKmh / 3.6f;
 
-        // Choose line/length (with optional per-ball tactical variation) and compute bounce target
+        // Choose line/length (when AI explicitly sets target, randomizeLineAndLength can be false or subtle)
         DeliveryLength activeLength = deliveryLength;
         DeliveryLine activeLine = deliveryLine;
         if (randomizeLineAndLength)
@@ -210,33 +223,10 @@ public class BallSpawner : MonoBehaviour
 
         Vector3 launchVelocity = CalculateLaunchVelocity(spawnPosition, targetBouncePos, speedMs);
 
-        // Mirror lateral swing spin cleanly for RHB vs LHB
+        // Configure aerodynamic flight swing AND post-bounce seam/spin deviation (mirrored for RHB vs LHB)
         bool isLeftHanded = IsLeftHandedBatsman;
-        float handednessSign = isLeftHanded ? -1f : 1f;
-        Vector3 spinAxis;
-        float rpm = 1800f;
-
-        switch (swingType)
-        {
-            case SwingType.Outswing:
-                // Moves away from batsman's off-side (+X for RHB, -X for LHB)
-                spinAxis = Vector3.down * handednessSign;
-                break;
-            case SwingType.Inswing:
-                // Moves into batsman's body/stumps (-X for RHB, +X for LHB)
-                spinAxis = Vector3.up * handednessSign;
-                break;
-            case SwingType.ReverseSwing:
-                spinAxis = (Vector3.up * handednessSign * 0.85f + Vector3.right * 0.2f).normalized;
-                break;
-            case SwingType.None:
-            default:
-                spinAxis = Vector3.right;
-                break;
-        }
-
-        ballPhysics.magnusCoefficient *= swingIntensity;
-        ballPhysics.Launch(Vector3.zero, spinAxis, rpm);
+        float handednessSign = isLeftHanded ? -1f : 1f; // +1 for RHB (+X = Off-Side, -X = Leg-Side), -1 for LHB
+        ConfigureDeliveryPhysics(ballPhysics, swingType, handednessSign);
         rb.AddForce(launchVelocity * rb.mass, ForceMode.Impulse);
 
         BallOutcomeTracker tracker = ballObj.GetComponent<BallOutcomeTracker>();
@@ -256,8 +246,138 @@ public class BallSpawner : MonoBehaviour
             TemporalOcclusionManager.Instance.NotifyBallReleased(ballObj, activeLength, activeLine);
         }
 
-        Debug.Log($"<color=yellow>[BallSpawner]</color> {(isLeftHanded ? "LHB" : "RHB")} | {activeLength} {activeLine} @ {actualSpeedKmh:F0} km/h");
+        Debug.Log($"<color=yellow>[BallSpawner]</color> {(isLeftHanded ? "LHB" : "RHB")} | {swingType} | {activeLength} {activeLine} @ {actualSpeedKmh:F1} km/h");
         return ballObj;
+    }
+
+    public static bool IsSpinDelivery(SwingType type)
+    {
+        return type == SwingType.OffSpin ||
+               type == SwingType.LegSpin ||
+               type == SwingType.Googly ||
+               type == SwingType.Flipper ||
+               type == SwingType.TopSpin;
+    }
+
+    /// <summary>
+    /// Applies exact parameters chosen by BowlerAIAgent (parsed from JSON) onto this spawner.
+    /// </summary>
+    public void ApplyAIDeliveryParameters(
+        SwingType type,
+        float targetSpeedKmh,
+        DeliveryLength length,
+        DeliveryLine line,
+        float customLineOffset = 0f)
+    {
+        swingType = type;
+        bool isSpin = IsSpinDelivery(type);
+        deliverySpeedKmh = isSpin
+            ? Mathf.Clamp(targetSpeedKmh, 75f, 98f)
+            : Mathf.Clamp(targetSpeedKmh, 130f, 155f);
+
+        deliveryLength = length;
+        deliveryLine = line;
+        lineOffset = customLineOffset;
+        randomizeLineAndLength = false; // Follow AI's chosen tactical line & length (with natural micro-jitter)
+    }
+
+    private void ConfigureDeliveryPhysics(BallPhysics bp, SwingType type, float handednessSign)
+    {
+        Vector3 spinAxis = Vector3.right;
+        float rpm = 1800f;
+        bp.enableSwingPhysics = true;
+        bp.lateSwingOnly = false;
+        bp.postBounceLateralVelocity = 0f;
+        bp.postBounceVerticalMultiplier = 1.0f;
+        bp.postBounceForwardMultiplier = 1.0f;
+
+        // Note: For -Z ball travel, Cross(Vector3.down, -Z) = +X (Off-Side for RHB), Cross(Vector3.up, -Z) = -X (Leg/Inward for RHB)
+        switch (type)
+        {
+            case SwingType.Outswing:
+                spinAxis = Vector3.down * handednessSign;
+                rpm = 1850f;
+                break;
+
+            case SwingType.Inswing:
+                spinAxis = Vector3.up * handednessSign;
+                rpm = 1850f;
+                break;
+
+            case SwingType.ReverseSwing:
+                // Late sharp swing inward (or away) in the final 11m of flight
+                spinAxis = Vector3.up * handednessSign;
+                rpm = 2100f;
+                bp.lateSwingOnly = true;
+                break;
+
+            case SwingType.Incutter:
+                // Straight in air, nips sharply inward (-X for RHB) off the seam after pitching
+                bp.enableSwingPhysics = false;
+                bp.postBounceLateralVelocity = -1.65f * handednessSign * swingIntensity;
+                break;
+
+            case SwingType.Outcutter:
+                // Straight in air, deviates outward (+X for RHB) off the seam after pitching
+                bp.enableSwingPhysics = false;
+                bp.postBounceLateralVelocity = 1.65f * handednessSign * swingIntensity;
+                break;
+
+            case SwingType.SeamStraight:
+                // Hit-the-deck straight seam with crisp carry
+                bp.enableSwingPhysics = false;
+                bp.postBounceVerticalMultiplier = 1.08f;
+                break;
+
+            case SwingType.OffSpin:
+                // Subtle drift away in air, sharp turn inward (-X for RHB) off the pitch
+                spinAxis = Vector3.down * handednessSign;
+                rpm = 2200f;
+                bp.magnusCoefficient *= 0.45f;
+                bp.postBounceLateralVelocity = -2.15f * handednessSign * swingIntensity;
+                break;
+
+            case SwingType.LegSpin:
+                // Subtle drift in air, classic leg-break turning away (+X for RHB) toward off-side
+                spinAxis = Vector3.up * handednessSign;
+                rpm = 2400f;
+                bp.magnusCoefficient *= 0.50f;
+                bp.postBounceLateralVelocity = 2.40f * handednessSign * swingIntensity;
+                break;
+
+            case SwingType.Googly:
+                // Disguised leg-spinner that turns sharply inward (-X for RHB) like an off-break
+                spinAxis = Vector3.down * handednessSign;
+                rpm = 2300f;
+                bp.magnusCoefficient *= 0.40f;
+                bp.postBounceLateralVelocity = -2.25f * handednessSign * swingIntensity;
+                break;
+
+            case SwingType.Flipper:
+                // Heavy backspin that floats slightly and skids low & fast off the pitch
+                spinAxis = Vector3.right;
+                rpm = 2300f;
+                bp.magnusCoefficient *= 0.35f;
+                bp.postBounceVerticalMultiplier = 0.70f;
+                bp.postBounceForwardMultiplier = 1.09f;
+                break;
+
+            case SwingType.TopSpin:
+                // Heavy overspin (Vector3.left -> Cross(left, -Z) = -Y downward Magnus dip!) + high bounce
+                spinAxis = Vector3.left;
+                rpm = 2350f;
+                bp.magnusCoefficient *= 0.85f;
+                bp.postBounceVerticalMultiplier = 1.25f;
+                break;
+
+            case SwingType.None:
+            default:
+                bp.enableSwingPhysics = false;
+                break;
+        }
+
+        bp.magnusCoefficient *= swingIntensity;
+        bp.Launch(Vector3.zero, spinAxis, rpm);
     }
 
     private DeliveryLength PickVariedLength(DeliveryLength baseLength)
@@ -272,6 +392,10 @@ public class BallSpawner : MonoBehaviour
     private DeliveryLine PickVariedLine()
     {
         float roll = Random.value;
+        if (restrictToWicketOffsideCorridor)
+        {
+            return roll < 0.55f ? DeliveryLine.OutsideOff : DeliveryLine.Stumps;
+        }
         if (roll < 0.45f) return DeliveryLine.OutsideOff;
         if (roll < 0.82f) return DeliveryLine.Stumps;
         return DeliveryLine.LegSide;
@@ -309,10 +433,10 @@ public class BallSpawner : MonoBehaviour
         float offSideSign = IsLeftHandedBatsman ? -1f : 1f;
         float baseLineX = targetLine switch
         {
-            DeliveryLine.OutsideOff => 0.22f * offSideSign,
-            DeliveryLine.Stumps => 0.00f,
-            DeliveryLine.LegSide => -0.22f * offSideSign,
-            _ => 0f
+            DeliveryLine.OutsideOff => 0.24f * offSideSign,
+            DeliveryLine.Stumps => 0.06f * offSideSign,
+            DeliveryLine.LegSide => restrictToWicketOffsideCorridor ? 0.02f * offSideSign : -0.22f * offSideSign,
+            _ => 0.06f * offSideSign
         };
 
         float finalLineX = baseLineX + (lineOffset * offSideSign);
@@ -322,8 +446,16 @@ public class BallSpawner : MonoBehaviour
             finalLineX += Random.Range(-lineRandomnessRange.x, lineRandomnessRange.x);
         }
 
-        // Clamp within legal, hittable corridor so random jitter doesn't force accidental wides
-        finalLineX = Mathf.Clamp(finalLineX, -0.45f, 0.45f);
+        if (restrictToWicketOffsideCorridor)
+        {
+            // Strictly keep ball in Wicket-to-Offside corridor: [0.00m .. +0.36m] for RHB, [-0.36m .. 0.00m] for LHB
+            float offSideDist = Mathf.Clamp(finalLineX * offSideSign, 0.00f, 0.36f);
+            finalLineX = offSideDist * offSideSign;
+        }
+        else
+        {
+            finalLineX = Mathf.Clamp(finalLineX, -0.45f, 0.45f);
+        }
 
         Vector3 stumpTarget = batsmanBase + new Vector3(finalLineX, 0f, 0f);
         float totalDistZ = Mathf.Max(2.0f, Mathf.Abs(releaseOrigin.z - stumpTarget.z));

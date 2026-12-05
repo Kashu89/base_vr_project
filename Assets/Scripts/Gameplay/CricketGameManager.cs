@@ -108,6 +108,8 @@ public class CricketGameManager : MonoBehaviour
             if (kb.digit5Key.wasPressedThisFrame) SelectPreset(DeliveryPreset.OffSpin);
             if (kb.leftBracketKey.wasPressedThisFrame) StepDeliverySpeed(-1);
             if (kb.rightBracketKey.wasPressedThisFrame) StepDeliverySpeed(1);
+            if (kb.aKey.wasPressedThisFrame) ToggleBowlerAI();
+            if (kb.sKey.wasPressedThisFrame) ToggleSpinOrFastBowler();
         }
 #endif
     }
@@ -132,6 +134,7 @@ public class CricketGameManager : MonoBehaviour
         lastBallSpeedKmh = speedKmh;
         lastOutcomeBanner = $"{speedKmh:F0} KM/H INCOMING!";
         if (CricketLBWManager.Instance != null) CricketLBWManager.Instance.ResetForNewDelivery();
+        if (LBWSystem.Instance != null) LBWSystem.Instance.ResetForNewDelivery();
         NotifyScoreChanged();
     }
 
@@ -156,6 +159,10 @@ public class CricketGameManager : MonoBehaviour
         {
             ballSpawner.deliverySpeedKmh = selectedDeliverySpeedKmh;
         }
+        if (BowlerAIAgent.Instance != null)
+        {
+            BowlerAIAgent.Instance.aiControlsSpeed = false;
+        }
 
         lastOutcomeBanner = $"SPEED SET: {selectedDeliverySpeedKmh:F0} KM/H";
         NotifyScoreChanged();
@@ -177,8 +184,71 @@ public class CricketGameManager : MonoBehaviour
         SelectPreset(next);
     }
 
+    public void ToggleSpinOrFastBowler()
+    {
+        RefreshReferences();
+        if (bowlerController == null) return;
+        SetSpinBowlerActive(!bowlerController.IsSpinBowler);
+    }
+
+    public void SetSpinBowlerActive(bool enableSpinBowler)
+    {
+        RefreshReferences();
+        if (bowlerController == null) return;
+
+        var targetStyle = enableSpinBowler
+            ? BowlerController.BowlerStyle.RightArmSpin
+            : BowlerController.BowlerStyle.RightArmFast;
+
+        bowlerController.SetBowlerStyle(targetStyle);
+
+        selectedDeliverySpeedKmh = enableSpinBowler ? 86f : 140f;
+        lastBallSpeedKmh = selectedDeliverySpeedKmh;
+        useCustomSelectedSpeed = false;
+
+        if (BowlerAIAgent.Instance != null)
+        {
+            BowlerAIAgent.Instance.aiControlsSpeed = true;
+            if (BowlerAIAgent.Instance.aiEnabled && ballSpawner != null)
+            {
+                BowlerAIAgent.Instance.PlanAndApplyNextDelivery(ballSpawner, bowlerController);
+            }
+        }
+        else if (!enableSpinBowler)
+        {
+            SelectPreset(DeliveryPreset.FastOutswing);
+        }
+        else
+        {
+            SelectPreset(DeliveryPreset.OffSpin);
+        }
+
+        lastOutcomeBanner = enableSpinBowler
+            ? "SPIN BOWLER ACTIVE (75-98 KM/H)"
+            : "FAST BOWLER ACTIVE (130-155 KM/H)";
+        NotifyScoreChanged();
+    }
+
+    public void ToggleBowlerAI()
+    {
+        if (BowlerAIAgent.Instance == null) return;
+        BowlerAIAgent.Instance.aiEnabled = !BowlerAIAgent.Instance.aiEnabled;
+        if (BowlerAIAgent.Instance.aiEnabled)
+        {
+            BowlerAIAgent.Instance.aiControlsSpeed = true;
+            lastOutcomeBanner = "BOWLER AI AGENT: ENABLED";
+        }
+        else
+        {
+            ApplyDeliveryPreset(currentPreset);
+            lastOutcomeBanner = $"MANUAL PRESET: {GetPresetLabel(currentPreset)}";
+        }
+        NotifyScoreChanged();
+    }
+
     public void SelectPreset(DeliveryPreset preset)
     {
+        if (BowlerAIAgent.Instance != null) BowlerAIAgent.Instance.aiEnabled = false;
         currentPreset = preset;
         ApplyDeliveryPreset(preset);
         lastOutcomeBanner = $"MODE: {GetPresetLabel(preset)}";
@@ -279,9 +349,20 @@ public class CricketGameManager : MonoBehaviour
         lastShotExitSpeedKmh = exitSpeedKmh;
         lastShotDistanceMeters = distanceM;
 
-        if (scoredRuns >= 4 && _stadiumAudio != null && _cheerClip != null)
+        if (CrowdAudioManager.Instance != null)
+        {
+            if (scoredRuns >= 6) CrowdAudioManager.Instance.OnSix();
+            else if (scoredRuns >= 4) CrowdAudioManager.Instance.OnFour();
+            else if (scoredRuns == 0 && isLegalDelivery) CrowdAudioManager.Instance.OnNearMiss();
+        }
+        else if (scoredRuns >= 4 && _stadiumAudio != null && _cheerClip != null)
         {
             _stadiumAudio.PlayOneShot(_cheerClip, scoredRuns == 6 ? 0.9f : 0.65f);
+        }
+
+        if (BowlerAIAgent.Instance != null)
+        {
+            BowlerAIAgent.Instance.RecordBallOutcome(scoredRuns, false, banner);
         }
 
         OnBallOutcome?.Invoke(banner, scoredRuns);
@@ -297,6 +378,14 @@ public class CricketGameManager : MonoBehaviour
         ballsBowled++;
         lastOutcomeBanner = dismissalReason;
 
+        if (CrowdAudioManager.Instance != null)
+        {
+            CrowdAudioManager.Instance.OnWicket();
+        }
+        if (WicketHighlightRecorder.Instance != null)
+        {
+            WicketHighlightRecorder.Instance.TriggerWicketHighlight(dismissalReason);
+        }
         if (_stadiumAudio != null && _wicketClip != null)
         {
             _stadiumAudio.PlayOneShot(_wicketClip, 0.9f);
@@ -305,6 +394,11 @@ public class CricketGameManager : MonoBehaviour
         if (wickets >= maxWickets)
         {
             lastOutcomeBanner = $"ALL OUT! FINAL: {runs}/{wickets}";
+        }
+
+        if (BowlerAIAgent.Instance != null)
+        {
+            BowlerAIAgent.Instance.RecordBallOutcome(0, true, lastOutcomeBanner);
         }
 
         OnBallOutcome?.Invoke(lastOutcomeBanner, 0);

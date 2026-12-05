@@ -1,13 +1,16 @@
+using System.Collections;
+using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.XR;
 using UnityEngine.XR.Interaction.Toolkit;
 using UnityEngine.XR.Interaction.Toolkit.Inputs.Haptics;
 using UnityEngine.XR.Interaction.Toolkit.Interactables;
 using UnityEngine.XR.Interaction.Toolkit.Interactors;
 
 /// <summary>
-/// Handles realistic bat-ball collision physics with both PhysX OnCollisionEnter
-/// and swept continuous FixedUpdate detection (preventing tunneling during fast VR swings),
-/// sweet spot calculation, dynamic sound/VFX, and multi-controller VR haptics.
+/// Handles smooth bat-ball collision physics (dual-interpolated swept continuous check + PhysX fallback
+/// with post-hit immunity to prevent jagged secondary bounces), loud layered willow crack audio,
+/// and guaranteed dual-hand Quest/OpenXR haptic vibration (supporting both Grip and Sticky-Hold modes).
 /// </summary>
 [RequireComponent(typeof(Rigidbody))]
 public class BatCollision : MonoBehaviour
@@ -21,17 +24,17 @@ public class BatCollision : MonoBehaviour
     }
 
     [Header("Bat Physics Configuration")]
-    [Tooltip("Total bat mass in kg (~1.15 to 1.25 kg)")]
-    public float batMass = 1.2f;
+    [Tooltip("Total bat mass in kg (~1.2 to 1.3 kg)")]
+    public float batMass = 1.25f;
     [Tooltip("Coefficient of Restitution (COR) on Middle Sweet Spot")]
     [Range(0.4f, 0.95f)]
-    public float sweetSpotRestitution = 0.80f;
+    public float sweetSpotRestitution = 0.82f;
     [Tooltip("COR on bat edges")]
     [Range(0.1f, 0.5f)]
-    public float edgeRestitution = 0.40f;
+    public float edgeRestitution = 0.42f;
     [Tooltip("COR on bat handle/toe")]
     [Range(0.1f, 0.4f)]
-    public float misHitRestitution = 0.25f;
+    public float misHitRestitution = 0.28f;
 
     [Header("Sweet Spot Bounds (Local Offset from Bat Base/Toe)")]
     public Vector3 sweetSpotCenter = new Vector3(0f, 0.26f, 0.01f);
@@ -44,12 +47,15 @@ public class BatCollision : MonoBehaviour
     public AudioClip sweetSpotHitClip;
     public AudioClip edgeHitClip;
     public AudioClip handleHitClip;
+    [Range(0.5f, 1.0f)]
+    public float minImpactVolume = 0.78f;
     private AudioSource _audioSource;
 
     [Header("VFX")]
     public ParticleSystem impactSparks;
 
     private Rigidbody _batRb;
+    private Collider[] _batColliders;
     private Vector3 _prevPosition;
     private Quaternion _prevRotation;
     private Vector3 _frameLinearVelocity;
@@ -58,26 +64,32 @@ public class BatCollision : MonoBehaviour
     private GameObject _lastHitBall;
     private float _lastHitTime = -10f;
     private BatSwingController _swingController;
-    private readonly System.Collections.Generic.Dictionary<GameObject, Vector3> _prevBallPositions =
-        new System.Collections.Generic.Dictionary<GameObject, Vector3>();
+    private readonly Dictionary<GameObject, Vector3> _prevBallPositions = new Dictionary<GameObject, Vector3>();
+    private readonly List<InputDevice> _xrControllers = new List<InputDevice>();
 
     private void Awake()
     {
         _batRb = GetComponent<Rigidbody>();
+        _batColliders = GetComponentsInChildren<Collider>(true);
         _audioSource = GetComponent<AudioSource>();
 
         if (_audioSource == null)
         {
             _audioSource = gameObject.AddComponent<AudioSource>();
-            _audioSource.spatialBlend = 1.0f;
-            _audioSource.playOnAwake = false;
         }
+        // Semi-3D blend ensures loud, clear bat crack in both VR headsets and desktop speakers
+        _audioSource.spatialBlend = 0.25f;
+        _audioSource.playOnAwake = false;
+        _audioSource.volume = 1.0f;
+        _audioSource.minDistance = 2.0f;
+        _audioSource.maxDistance = 60.0f;
 
         if (grabInteractable == null)
         {
             grabInteractable = GetComponentInParent<XRGrabInteractable>();
         }
 
+        EnsureDefaultAudioClips();
         ConfigureBatRigidbody();
         CricketBatVisualBuilder.ApplyRealisticBatVisuals(transform);
 
@@ -131,8 +143,8 @@ public class BatCollision : MonoBehaviour
     }
 
     /// <summary>
-    /// Swept continuous check against active cricket balls so fast VR swings or high-pace
-    /// deliveries never tunnel through the kinematic bat blade between physics steps.
+    /// Dual-interpolated swept check (interpolates both bat pose and ball trajectory across 8 sub-steps)
+    /// so fast VR swings and 150 km/h deliveries collide smoothly with zero tunneling or jitter.
     /// </summary>
     private void PerformSweptBallHitCheck()
     {
@@ -143,10 +155,13 @@ public class BatCollision : MonoBehaviour
             return;
         }
 
-        // Blade local bounds: width 0.144m (halfW 0.072), height 0.60m (y 0..0.60), depth ~0.075m
-        Vector3 bladeHalfExtents = new Vector3(0.076f, 0.31f, 0.048f);
+        Vector3 bladeHalfExtents = new Vector3(0.078f, 0.31f, 0.048f);
         Vector3 bladeCenterLocal = new Vector3(0f, 0.30f, 0.01f);
-        const float ballRadius = 0.042f; // 0.036m ball + 6mm generous VR feel margin
+        const float ballRadius = 0.044f; // 0.036m ball + 8mm smooth VR contact margin
+        const int steps = 8;
+
+        Vector3 currBatPos = transform.position;
+        Quaternion currBatRot = transform.rotation;
 
         foreach (BallPhysics ball in balls)
         {
@@ -159,35 +174,36 @@ public class BatCollision : MonoBehaviour
             Vector3 prevBallWorld = _prevBallPositions.TryGetValue(ballObj, out Vector3 prev) ? prev : currBallWorld;
             _prevBallPositions[ballObj] = currBallWorld;
 
-            if (ballObj == _lastHitBall && (Time.time - _lastHitTime) < 0.18f) continue;
+            if (ballObj == _lastHitBall && (Time.time - _lastHitTime) < 0.25f) continue;
             if (_swingController != null && !_swingController.CanHitBall(ballObj)) continue;
 
-            // Sample along the relative motion segment between previous and current FixedUpdate
-            Vector3 localPrev = transform.InverseTransformPoint(prevBallWorld) - bladeCenterLocal;
-            Vector3 localCurr = transform.InverseTransformPoint(currBallWorld) - bladeCenterLocal;
-
-            const int steps = 5;
             for (int s = 0; s <= steps; s++)
             {
-                Vector3 sampleLocal = Vector3.Lerp(localPrev, localCurr, s / (float)steps);
+                float frac = s / (float)steps;
+                Vector3 sampleBatPos = Vector3.Lerp(_prevPosition, currBatPos, frac);
+                Quaternion sampleBatRot = Quaternion.Slerp(_prevRotation, currBatRot, frac);
+                Vector3 sampleBallWorld = Vector3.Lerp(prevBallWorld, currBallWorld, frac);
+
+                // Transform sampled ball into the sampled bat's local blade space
+                Vector3 localBall = Quaternion.Inverse(sampleBatRot) * (sampleBallWorld - sampleBatPos) - bladeCenterLocal;
                 Vector3 clamped = new Vector3(
-                    Mathf.Clamp(sampleLocal.x, -bladeHalfExtents.x, bladeHalfExtents.x),
-                    Mathf.Clamp(sampleLocal.y, -bladeHalfExtents.y, bladeHalfExtents.y),
-                    Mathf.Clamp(sampleLocal.z, -bladeHalfExtents.z, bladeHalfExtents.z)
+                    Mathf.Clamp(localBall.x, -bladeHalfExtents.x, bladeHalfExtents.x),
+                    Mathf.Clamp(localBall.y, -bladeHalfExtents.y, bladeHalfExtents.y),
+                    Mathf.Clamp(localBall.z, -bladeHalfExtents.z, bladeHalfExtents.z)
                 );
 
-                Vector3 diff = sampleLocal - clamped;
+                Vector3 diff = localBall - clamped;
                 if (diff.sqrMagnitude <= ballRadius * ballRadius)
                 {
-                    Vector3 worldContact = transform.TransformPoint(clamped + bladeCenterLocal);
+                    Vector3 worldContact = sampleBatPos + (sampleBatRot * (clamped + bladeCenterLocal));
                     Vector3 outNormalLocal = diff.sqrMagnitude > 0.00001f
                         ? diff.normalized
-                        : (sampleLocal.z <= 0f ? Vector3.back : Vector3.forward);
-                    Vector3 worldNormal = transform.TransformDirection(outNormalLocal).normalized;
+                        : (localBall.z <= 0f ? Vector3.back : Vector3.forward);
+                    Vector3 worldNormal = (sampleBatRot * outNormalLocal).normalized;
 
-                    // Push ball outside the blade immediately so it never sticks inside
-                    ballRb.position = worldContact + worldNormal * (ballRadius + 0.01f);
-                    ApplyBatImpact(ball.gameObject, ballRb, worldContact, worldNormal);
+                    // Immediately separate ball cleanly out of the blade surface
+                    ballRb.position = worldContact + worldNormal * (ballRadius + 0.015f);
+                    ApplyBatImpact(ballObj, ballRb, worldContact, worldNormal);
                     break;
                 }
             }
@@ -196,7 +212,9 @@ public class BatCollision : MonoBehaviour
 
     private void OnCollisionEnter(Collision collision)
     {
-        if (!collision.gameObject.CompareTag("Ball") && collision.gameObject.GetComponent<BallPhysics>() == null)
+        if (!collision.gameObject.CompareTag("Ball") &&
+            !collision.gameObject.CompareTag("CricketBall") &&
+            collision.gameObject.GetComponent<BallPhysics>() == null)
         {
             return;
         }
@@ -204,12 +222,11 @@ public class BatCollision : MonoBehaviour
         Rigidbody ballRb = collision.rigidbody;
         if (ballRb == null) return;
 
-        if (collision.gameObject == _lastHitBall && (Time.time - _lastHitTime) < 0.18f) return;
+        if (collision.gameObject == _lastHitBall && (Time.time - _lastHitTime) < 0.25f) return;
         if (_swingController != null && !_swingController.CanHitBall(collision.gameObject)) return;
 
         ContactPoint contact = collision.GetContact(0);
         Vector3 normalOutward = contact.normal;
-        // Guarantee normal points away from the bat toward the ball
         if (Vector3.Dot(normalOutward, ballRb.position - contact.point) < 0f)
         {
             normalOutward = -normalOutward;
@@ -222,42 +239,55 @@ public class BatCollision : MonoBehaviour
     {
         _lastHitBall = ballObj;
         _lastHitTime = Time.time;
+
+        // Ignore secondary PhysX collisions with this ball briefly so the shot trajectory stays 100% smooth
+        Collider ballCol = ballObj.GetComponent<Collider>();
+        if (ballCol != null)
+        {
+            StartCoroutine(TemporarilyIgnoreBallCollision(ballCol, 0.28f));
+        }
+
         if (CricketLBWManager.Instance != null) CricketLBWManager.Instance.NotifyBatHit();
 
         BatHitZone hitZone = ClassifyHitZone(contactPoint);
 
         float restitution = sweetSpotRestitution;
-        float hapticAmplitude = 0.85f;
-        float hapticDuration = 0.10f;
+        float hapticAmplitude = 0.95f;
+        float hapticDuration = 0.18f;
+        float hapticFreqHz = 95f;
         AudioClip soundToPlay = sweetSpotHitClip;
 
         switch (hitZone)
         {
             case BatHitZone.SweetSpot:
                 restitution = sweetSpotRestitution;
-                hapticAmplitude = 0.95f;
-                hapticDuration = 0.09f;
+                hapticAmplitude = 1.0f;
+                hapticDuration = 0.20f;
+                hapticFreqHz = 85f;
                 soundToPlay = sweetSpotHitClip;
                 break;
 
             case BatHitZone.BladeEdge:
                 restitution = edgeRestitution;
-                hapticAmplitude = 0.65f;
-                hapticDuration = 0.14f;
+                hapticAmplitude = 0.85f;
+                hapticDuration = 0.12f;
+                hapticFreqHz = 230f;
                 soundToPlay = edgeHitClip;
                 break;
 
             case BatHitZone.Toe:
                 restitution = misHitRestitution;
-                hapticAmplitude = 0.80f;
-                hapticDuration = 0.15f;
+                hapticAmplitude = 0.90f;
+                hapticDuration = 0.14f;
+                hapticFreqHz = 180f;
                 soundToPlay = handleHitClip;
                 break;
 
             case BatHitZone.Handle:
                 restitution = misHitRestitution;
-                hapticAmplitude = 0.50f;
-                hapticDuration = 0.20f;
+                hapticAmplitude = 0.75f;
+                hapticDuration = 0.16f;
+                hapticFreqHz = 240f;
                 soundToPlay = handleHitClip;
                 break;
         }
@@ -277,7 +307,7 @@ public class BatCollision : MonoBehaviour
         Vector3 relativeVelocity = ballVelocity - batVelocityAtPoint;
         float normalRelVel = Vector3.Dot(relativeVelocity, normalFromBatToBall);
 
-        // Reflect incoming ball velocity away from the bat + add swing momentum
+        // Smooth, predictable rebound along bat face normal + swing vector
         Vector3 outVel = ballVelocity;
         if (normalRelVel < 0f)
         {
@@ -285,22 +315,21 @@ public class BatCollision : MonoBehaviour
         }
         else
         {
-            outVel += normalFromBatToBall * (Mathf.Max(6f, batVelocityAtPoint.magnitude) * (0.5f + restitution * 0.5f));
+            outVel += normalFromBatToBall * (Mathf.Max(7f, batVelocityAtPoint.magnitude) * (0.55f + restitution * 0.45f));
         }
 
-        // Transfer crisp bat swing momentum
-        outVel += batVelocityAtPoint * 0.72f;
+        outVel += batVelocityAtPoint * 0.75f;
 
-        // Ensure minimum rebound off the bat face so even a gentle block pops cleanly forward
-        if (Vector3.Dot(outVel, normalFromBatToBall) < 4.5f)
+        // Guarantee clean forward pop off the willow face
+        if (Vector3.Dot(outVel, normalFromBatToBall) < 5.5f)
         {
-            outVel += normalFromBatToBall * 5.0f;
+            outVel += normalFromBatToBall * 5.5f;
         }
 
         ballRb.linearVelocity = outVel;
 
         Vector3 tangentialVel = relativeVelocity - (normalRelVel * normalFromBatToBall);
-        ballRb.angularVelocity = Vector3.Cross(normalFromBatToBall, tangentialVel) * 12f;
+        ballRb.angularVelocity = Vector3.Cross(normalFromBatToBall, tangentialVel) * 10f;
 
         BallOutcomeTracker tracker = ballObj.GetComponent<BallOutcomeTracker>();
         if (tracker != null)
@@ -325,10 +354,37 @@ public class BatCollision : MonoBehaviour
             }
         }
 
-        float impactScale = Mathf.Clamp01(relativeVelocity.magnitude / 32f);
-        TriggerHapticFeedback(Mathf.Clamp01(hapticAmplitude * (0.5f + 0.5f * impactScale)), hapticDuration);
+        float impactScale = Mathf.Clamp01(relativeVelocity.magnitude / 26f);
+        float finalAmp = Mathf.Clamp(hapticAmplitude * (0.65f + 0.35f * impactScale), 0.55f, 1.0f);
+        TriggerHapticFeedback(finalAmp, hapticDuration, hapticFreqHz);
         PlayImpactAudio(soundToPlay, relativeVelocity.magnitude);
         SpawnImpactVFX(contactPoint, normalFromBatToBall);
+    }
+
+    private IEnumerator TemporarilyIgnoreBallCollision(Collider ballCol, float duration)
+    {
+        if (_batColliders == null || ballCol == null) yield break;
+
+        foreach (Collider batCol in _batColliders)
+        {
+            if (batCol != null && batCol.enabled)
+            {
+                Physics.IgnoreCollision(batCol, ballCol, true);
+            }
+        }
+
+        yield return new WaitForSeconds(duration);
+
+        if (ballCol != null)
+        {
+            foreach (Collider batCol in _batColliders)
+            {
+                if (batCol != null)
+                {
+                    Physics.IgnoreCollision(batCol, ballCol, false);
+                }
+            }
+        }
     }
 
     public BatHitZone ClassifyHitZone(Vector3 worldContactPoint)
@@ -350,23 +406,60 @@ public class BatCollision : MonoBehaviour
         return BatHitZone.BladeEdge;
     }
 
-    public void TriggerHapticFeedback(float amplitude, float duration)
+    /// <summary>
+    /// Dispatches strong haptic vibration to VR controllers holding the bat — works for BOTH
+    /// Grip-grabbed interactors AND Sticky-Hold mode, plus native OpenXR InputDevice fallback.
+    /// </summary>
+    public void TriggerHapticFeedback(float amplitude, float duration, float frequencyHz = 110f)
     {
-        if (grabInteractable == null) return;
+        bool sentToAny = false;
 
-        foreach (var interactor in grabInteractable.interactorsSelecting)
+        if (grabInteractable != null)
         {
-            if (interactor is XRBaseInputInteractor inputInteractor)
+            foreach (var interactor in grabInteractable.interactorsSelecting)
             {
-                inputInteractor.SendHapticImpulse(amplitude, duration);
-            }
-            else if (interactor is Component comp)
-            {
-                HapticImpulsePlayer player = comp.GetComponentInParent<HapticImpulsePlayer>();
-                if (player != null)
+                if (interactor is Component comp)
                 {
-                    player.SendHapticImpulse(amplitude, duration);
+                    HapticImpulsePlayer player = comp.GetComponentInParent<HapticImpulsePlayer>();
+                    if (player != null)
+                    {
+                        player.SendHapticImpulse(amplitude, duration, frequencyHz);
+                        sentToAny = true;
+                        continue;
+                    }
                 }
+                if (interactor is XRBaseInputInteractor inputInteractor)
+                {
+                    inputInteractor.SendHapticImpulse(amplitude, duration);
+                    sentToAny = true;
+                }
+            }
+        }
+
+        // In Sticky-Hold mode (HOLD BAT [G]), interactorsSelecting is empty — vibrate both XR controller players directly
+        if (!sentToAny)
+        {
+            HapticImpulsePlayer[] allPlayers = FindObjectsByType<HapticImpulsePlayer>(FindObjectsSortMode.None);
+            foreach (var player in allPlayers)
+            {
+                if (player != null && player.isActiveAndEnabled)
+                {
+                    player.SendHapticImpulse(amplitude, duration, frequencyHz);
+                    sentToAny = true;
+                }
+            }
+        }
+
+        // Native OpenXR / XRInput fallback so Meta Quest 3S controllers ALWAYS buzz crisply on impact
+        _xrControllers.Clear();
+        InputDevices.GetDevicesWithCharacteristics(InputDeviceCharacteristics.Controller, _xrControllers);
+        for (int i = 0; i < _xrControllers.Count; i++)
+        {
+            if (_xrControllers[i].isValid &&
+                _xrControllers[i].TryGetHapticCapabilities(out HapticCapabilities caps) &&
+                caps.supportsImpulse)
+            {
+                _xrControllers[i].SendHapticImpulse(0, amplitude, duration);
             }
         }
     }
@@ -375,9 +468,55 @@ public class BatCollision : MonoBehaviour
     {
         if (_audioSource == null || clip == null) return;
 
-        float volume = Mathf.Clamp01(impactSpeed / 30f);
+        float volume = Mathf.Clamp(impactSpeed / 18f, minImpactVolume, 1.0f);
         _audioSource.pitch = Random.Range(0.95f, 1.05f);
-        _audioSource.PlayOneShot(clip, Mathf.Max(0.35f, volume));
+        _audioSource.PlayOneShot(clip, volume);
+    }
+
+    private void EnsureDefaultAudioClips()
+    {
+        if (sweetSpotHitClip == null)
+        {
+            sweetSpotHitClip = CreateLoudWillowCrackClip("Willow_SweetSpot_Crack", 260f, 620f, 0.18f, 1.0f);
+        }
+        if (edgeHitClip == null)
+        {
+            edgeHitClip = CreateLoudWillowCrackClip("Willow_Edge_Snick", 780f, 1450f, 0.10f, 0.90f);
+        }
+        if (handleHitClip == null)
+        {
+            handleHitClip = CreateLoudWillowCrackClip("Willow_Handle_Thud", 145f, 320f, 0.14f, 0.85f);
+        }
+    }
+
+    /// <summary>
+    /// Synthesizes a loud, punchy wooden willow bat-on-leather crack (transient snap + woody resonance).
+    /// </summary>
+    private static AudioClip CreateLoudWillowCrackClip(string name, float bodyFreq, float crackFreq, float duration, float gain)
+    {
+        const int sampleRate = 44100;
+        int sampleCount = (int)(sampleRate * duration);
+        AudioClip clip = AudioClip.Create(name, sampleCount, 1, sampleRate, false);
+        float[] data = new float[sampleCount];
+        System.Random rng = new System.Random(name.GetHashCode());
+
+        for (int i = 0; i < sampleCount; i++)
+        {
+            float t = i / (float)sampleRate;
+            // Sharp 8ms woody impact transient (white noise burst)
+            float transientEnv = Mathf.Exp(-t * 140f);
+            float noise = ((float)rng.NextDouble() * 2f - 1f) * transientEnv * 0.95f;
+
+            // Hollow willow body resonance + harmonic crack
+            float bodyEnv = Mathf.Exp(-t * 26f);
+            float bodyTone = Mathf.Sin(2f * Mathf.PI * bodyFreq * t) * bodyEnv * 0.85f;
+            float crackTone = Mathf.Sin(2f * Mathf.PI * crackFreq * t) * Mathf.Exp(-t * 55f) * 0.55f;
+
+            data[i] = Mathf.Clamp((noise + bodyTone + crackTone) * gain, -1f, 1f);
+        }
+
+        clip.SetData(data, 0);
+        return clip;
     }
 
     private void SpawnImpactVFX(Vector3 point, Vector3 normal)

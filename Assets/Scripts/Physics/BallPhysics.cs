@@ -27,6 +27,16 @@ public class BallPhysics : MonoBehaviour
     [Tooltip("Current angular velocity/spin vector in rad/s")]
     public Vector3 spinAxis = Vector3.up;
     public float spinRPM = 1800f; // Typical fast bowler seam backspin ~1500-2200 RPM
+    [Tooltip("If true (ReverseSwing), suppresses early swing and triggers sharp late swing in the second half of flight.")]
+    public bool lateSwingOnly = false;
+
+    [Header("Post-Bounce Seam Cut & Spin Turn")]
+    [Tooltip("Lateral X velocity kick applied immediately upon pitching (Incutter, Outcutter, OffSpin, LegSpin, Googly).")]
+    public float postBounceLateralVelocity = 0f;
+    [Tooltip("Vertical Y bounce multiplier upon pitching (<1 = Flipper skid, >1 = TopSpin/Seam extra bounce).")]
+    public float postBounceVerticalMultiplier = 1.0f;
+    [Tooltip("Forward Z speed multiplier upon pitching (>1 = Flipper fast skid).")]
+    public float postBounceForwardMultiplier = 1.0f;
 
     [Header("Audio & Effects")]
     public AudioClip pitchBounceClip;
@@ -40,12 +50,14 @@ public class BallPhysics : MonoBehaviour
     private bool _hasPitched = false;
     private float _crossSectionalArea;
     private static Material _cachedLeatherMaterial;
+    private static Material _cachedWhiteLeatherMaterial;
     private static Material _cachedTrailMaterial;
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
     private static void ResetStaticCache()
     {
         _cachedLeatherMaterial = null;
+        _cachedWhiteLeatherMaterial = null;
         _cachedTrailMaterial = null;
     }
 
@@ -71,19 +83,63 @@ public class BallPhysics : MonoBehaviour
 
     public void ApplyLeatherVisuals()
     {
+        bool isNightMatch = StadiumBuilder.Instance != null && StadiumBuilder.Instance.isNightMode;
         Renderer rend = GetComponent<Renderer>();
         if (rend != null)
         {
-            rend.sharedMaterial = GetOrCreateLeatherMaterial();
+            rend.sharedMaterial = isNightMatch ? GetOrCreateWhiteLeatherMaterial() : GetOrCreateLeatherMaterial();
         }
 
         if (ballTrail == null) ballTrail = GetComponent<TrailRenderer>();
         if (ballTrail != null)
         {
             ballTrail.sharedMaterial = GetOrCreateTrailMaterial();
-            ballTrail.startColor = new Color(0.85f, 0.14f, 0.10f, 0.45f);
-            ballTrail.endColor = new Color(0.85f, 0.14f, 0.10f, 0.0f);
+            ballTrail.startColor = isNightMatch ? new Color(0.95f, 0.97f, 1.0f, 0.55f) : new Color(0.85f, 0.14f, 0.10f, 0.45f);
+            ballTrail.endColor = isNightMatch ? new Color(0.95f, 0.97f, 1.0f, 0.0f) : new Color(0.85f, 0.14f, 0.10f, 0.0f);
         }
+    }
+
+    /// <summary>
+    /// Creates and caches a crisp White ODI/T20 match ball material for Night Mode under floodlights.
+    /// </summary>
+    public static Material GetOrCreateWhiteLeatherMaterial()
+    {
+        if (_cachedWhiteLeatherMaterial != null) return _cachedWhiteLeatherMaterial;
+
+        int texW = 256, texH = 128;
+        Texture2D whiteTex = new Texture2D(texW, texH, TextureFormat.RGBA32, true);
+        Color whiteLeather = new Color(0.95f, 0.96f, 0.97f);
+        Color darkSeam = new Color(0.16f, 0.18f, 0.22f);
+
+        for (int y = 0; y < texH; y++)
+        {
+            float v = (float)y / texH;
+            bool isSeam = Mathf.Abs(v - 0.5f) < 0.045f;
+            for (int x = 0; x < texW; x++)
+            {
+                float grain = 0.94f + Mathf.PerlinNoise(x * 0.35f, y * 0.35f) * 0.08f;
+                bool stitch = isSeam && ((x % 6) < 3) && (Mathf.Abs(v - 0.475f) < 0.012f || Mathf.Abs(v - 0.525f) < 0.012f);
+                whiteTex.SetPixel(x, y, stitch ? darkSeam : whiteLeather * grain);
+            }
+        }
+        whiteTex.Apply(true);
+
+        Shader urpLit = Shader.Find("Universal Render Pipeline/Lit");
+        if (urpLit == null) urpLit = Shader.Find("Standard");
+        Material mat = new Material(urpLit);
+        mat.name = "CricketBall_WhiteODI_Mat";
+        if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", Color.white);
+        mat.color = Color.white;
+        if (mat.HasProperty("_BaseMap")) mat.SetTexture("_BaseMap", whiteTex);
+        mat.mainTexture = whiteTex;
+        if (mat.HasProperty("_Smoothness")) mat.SetFloat("_Smoothness", 0.58f);
+        if (mat.HasProperty("_EmissionColor"))
+        {
+            mat.EnableKeyword("_EMISSION");
+            mat.SetColor("_EmissionColor", new Color(0.18f, 0.19f, 0.21f)); // Subtle floodlight visibility pop
+        }
+        _cachedWhiteLeatherMaterial = mat;
+        return _cachedWhiteLeatherMaterial;
     }
 
     private static Material GetOrCreateTrailMaterial()
@@ -283,9 +339,16 @@ public class BallPhysics : MonoBehaviour
         _rb.AddForce(dragForce, ForceMode.Force);
 
         // 2. Magnus Effect (Aerodynamic Swing / Drift): F_magnus = S * (omega x v)
-        if (enableSwingPhysics)
+        if (enableSwingPhysics && !_hasPitched)
         {
-            Vector3 magnusForce = Vector3.Cross(_rb.angularVelocity, velocity) * magnusCoefficient;
+            float stageMultiplier = 1.0f;
+            if (lateSwingOnly)
+            {
+                // Reverse swing: minimal early movement (Z > 11m), sharp late movement (Z <= 11m)
+                stageMultiplier = transform.position.z <= 11.0f ? 2.35f : 0.15f;
+            }
+
+            Vector3 magnusForce = Vector3.Cross(_rb.angularVelocity, velocity) * (magnusCoefficient * stageMultiplier);
             _rb.AddForce(magnusForce, ForceMode.Force);
         }
     }
@@ -298,9 +361,12 @@ public class BallPhysics : MonoBehaviour
             if (!_hasPitched)
             {
                 _hasPitched = true;
-                if (CricketLBWManager.Instance != null && collision.contactCount > 0)
+                ApplyPostBounceSeamAndSpinDeviation();
+                if (collision.contactCount > 0)
                 {
-                    CricketLBWManager.Instance.NotifyBallPitched(collision.GetContact(0).point);
+                    Vector3 pitchPt = collision.GetContact(0).point;
+                    if (CricketLBWManager.Instance != null) CricketLBWManager.Instance.NotifyBallPitched(pitchPt);
+                    if (LBWSystem.Instance != null) LBWSystem.Instance.RecordBallPitch(pitchPt);
                 }
                 PlayPitchBounceFeedback(collision);
             }
@@ -323,6 +389,21 @@ public class BallPhysics : MonoBehaviour
             pitchDustParticles.transform.forward = contact.normal;
             pitchDustParticles.Play();
         }
+    }
+
+    private void ApplyPostBounceSeamAndSpinDeviation()
+    {
+        if (_rb == null || _rb.isKinematic) return;
+
+        // Wait one physics tick or modify post-collision velocity directly
+        Vector3 v = _rb.linearVelocity;
+        v.x += postBounceLateralVelocity;
+        if (v.y > 0f)
+        {
+            v.y *= postBounceVerticalMultiplier;
+        }
+        v.z *= postBounceForwardMultiplier;
+        _rb.linearVelocity = v;
     }
 }
 

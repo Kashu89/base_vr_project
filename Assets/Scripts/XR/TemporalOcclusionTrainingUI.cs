@@ -1,6 +1,9 @@
 using UnityEngine;
 using UnityEngine.UI;
 using UnityEngine.XR.Interaction.Toolkit.UI;
+#if ENABLE_INPUT_SYSTEM
+using UnityEngine.InputSystem;
+#endif
 
 /// <summary>
 /// Builds and updates the VR World-Space Temporal Occlusion Training Panel:
@@ -22,6 +25,17 @@ public class TemporalOcclusionTrainingUI : MonoBehaviour
 
     private string _pendingLength = "";
     private string _pendingLine = "";
+    private GameObject _standRoot;
+
+    private void Update()
+    {
+#if ENABLE_INPUT_SYSTEM
+        if (Keyboard.current != null && Keyboard.current.oKey.wasPressedThisFrame && _standRoot != null)
+        {
+            _standRoot.SetActive(!_standRoot.activeSelf);
+        }
+#endif
+    }
 
     private void Start()
     {
@@ -50,9 +64,12 @@ public class TemporalOcclusionTrainingUI : MonoBehaviour
 
     private void BuildTrainingPanel()
     {
+        // Hidden by default so the left stands & outfield stay 100% unobstructed (press [O] to toggle Lab panel)
         GameObject standObj = new GameObject("VR_Temporal_Occlusion_Stand");
-        standObj.transform.position = new Vector3(-2.15f, 1.25f, 3.55f);
-        standObj.transform.rotation = Quaternion.Euler(8f, -42f, 0f);
+        standObj.transform.position = new Vector3(-3.8f, 1.05f, -2.4f);
+        standObj.transform.rotation = Quaternion.Euler(10f, -115f, 0f);
+        _standRoot = standObj;
+        standObj.SetActive(false);
 
         GameObject canvasObj = new GameObject("VR_Occlusion_Canvas");
         canvasObj.transform.SetParent(standObj.transform, false);

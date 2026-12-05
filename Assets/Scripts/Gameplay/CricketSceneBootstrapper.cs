@@ -108,8 +108,10 @@ public class CricketSceneBootstrapper : MonoBehaviour
 
     private void EnsureEnvironmentSetup()
     {
-        // 0. Build International Floodlit Stadium (MCG / Day-Night style)
-        if (GameObject.Find("--- INTERNATIONAL CRICKET STADIUM ---") == null)
+        // 0. Build (or upgrade legacy dusk) Modern Daytime International Cricket Stadium
+        GameObject existingStadium = GameObject.Find("--- INTERNATIONAL CRICKET STADIUM ---");
+        bool needsDaytimeUpgrade = existingStadium == null || existingStadium.transform.Find("Daytime_SkyDome") == null;
+        if (needsDaytimeUpgrade)
         {
             StadiumBuilder builder = gameObject.GetComponent<StadiumBuilder>();
             if (builder == null) builder = gameObject.AddComponent<StadiumBuilder>();
@@ -138,6 +140,52 @@ public class CricketSceneBootstrapper : MonoBehaviour
         {
             BallSpawner existingSpawner = existingBowler.GetComponent<BallSpawner>();
             AttachVisualRigToBowler(existingBowler.gameObject, existingBowler, existingSpawner);
+        }
+
+        // 4. 3D Wicket Keeper (Dynamic Spin/Fast Positioning, IK Ball Tracking, Caught Behind & Stumping)
+        if (FindAnyObjectByType<WicketKeeperController>() == null)
+        {
+            GameObject keeperObj = new GameObject("Wicket_Keeper");
+            keeperObj.AddComponent<WicketKeeperController>();
+        }
+
+        // 5. 9 Distinct 3D Stadium Fielders (Completes 11-Player Fielding Team)
+        if (FindAnyObjectByType<FieldingManager>() == null)
+        {
+            GameObject fieldingObj = new GameObject("Fielding_Manager");
+            fieldingObj.AddComponent<FieldingManager>();
+        }
+
+        // 6. Dynamic Match-Reactive 3D Stadium Crowd Audio Manager
+        if (FindAnyObjectByType<CrowdAudioManager>() == null)
+        {
+            GameObject crowdAudioObj = new GameObject("Crowd_Audio_Manager");
+            crowdAudioObj.AddComponent<CrowdAudioManager>();
+        }
+
+        // 7. Authentic MCC 5-Step LBW Rule Engine & Distinct Pad-Impact SFX
+        if (FindAnyObjectByType<LBWSystem>() == null)
+        {
+            GameObject lbwObj = new GameObject("LBW_System");
+            lbwObj.AddComponent<LBWSystem>();
+        }
+
+        // 8. Zero-Impact Broadcast Camera Rig, Bat-Hit Ball Tracker & Async Wicket Highlight Recorder
+        if (FindAnyObjectByType<BroadcastCameraRig>() == null)
+        {
+            GameObject bcObj = new GameObject("Broadcast_And_Highlight_System");
+            bcObj.AddComponent<BroadcastCameraRig>();
+            bcObj.AddComponent<WicketHighlightRecorder>();
+        }
+
+        // 9. VR Eye Tracking, 5-Point Calibration, 74-Target Validation, Holmqvist Metrics & Ball Smooth Pursuit
+        if (FindAnyObjectByType<VREyeTrackingManager>() == null)
+        {
+            GameObject eyeObj = new GameObject("Eye_Tracking_System");
+            eyeObj.AddComponent<VREyeTrackingManager>();
+            eyeObj.AddComponent<EyeTrackingValidationSuite>();
+            eyeObj.AddComponent<BallSmoothPursuitGazeTracker>();
+            eyeObj.AddComponent<EyeTrackingLabUI>();
         }
     }
 
@@ -215,6 +263,11 @@ public class CricketSceneBootstrapper : MonoBehaviour
         if (FindAnyObjectByType<TemporalOcclusionTrainingUI>() == null)
         {
             gm.gameObject.AddComponent<TemporalOcclusionTrainingUI>();
+        }
+
+        if (FindAnyObjectByType<BowlerAIAgent>() == null)
+        {
+            gm.gameObject.AddComponent<BowlerAIAgent>();
         }
     }
 
@@ -370,7 +423,7 @@ public class CricketSceneBootstrapper : MonoBehaviour
         BowlerController bController = bowlerObj.AddComponent<BowlerController>();
         bController.ballSpawner = spawner;
         bController.autoRepeatDeliveries = true;
-        bController.deliveryInterval = 5.5f;
+        bController.deliveryInterval = 15.0f;
 
         AttachVisualRigToBowler(bowlerObj, bController, spawner);
     }

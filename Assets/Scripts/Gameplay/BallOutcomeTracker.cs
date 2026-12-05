@@ -20,6 +20,35 @@ public class BallOutcomeTracker : MonoBehaviour
     private float _xAtBattingCrease = 0f;
     private Rigidbody _rb;
 
+    [Header("Delivery & Dismissal Flags")]
+    public bool touchedPad = false;
+    public bool isNoBall = false;
+    public bool isFreeHit = false;
+    public bool ballDead = false;
+
+    public bool WasHitByBat => _wasHitByBat;
+    public bool touchedBat => _wasHitByBat;
+    public bool HasBouncedAfterHit => _hasBouncedAfterHit;
+    public bool bouncedAfterBat => _hasBouncedAfterHit;
+    public bool IsFinalized => _outcomeFinalized;
+
+    public void MarkTouchedPad()
+    {
+        if (_outcomeFinalized) return;
+        touchedPad = true;
+    }
+
+    public void ForceHandledByKeeper()
+    {
+        _outcomeFinalized = true;
+        ballDead = true;
+    }
+
+    public void ResetDeliveryFlags()
+    {
+        ballDead = false;
+    }
+
     public void Initialize(Vector3 pitchCenter, float boundaryRadius)
     {
         _pitchCenter = pitchCenter;
@@ -115,8 +144,17 @@ public class BallOutcomeTracker : MonoBehaviour
                 _xAtBattingCrease = pos.x;
             }
 
-            // Untouched delivery passing well behind the batting stumps
-            if (pos.z < -5.5f)
+            // Check if a missed delivery (past the keeper) reaches the boundary for 4 Byes / 4 Leg Byes
+            float distMissedXZ = Vector2.Distance(new Vector2(pos.x, pos.z), new Vector2(_pitchCenter.x, _pitchCenter.z));
+            if (distMissedXZ >= _boundaryRadius)
+            {
+                string byeLabel = touchedPad ? "4 LEG BYES!" : "4 BYES!";
+                FinalizeOutcome(4, byeLabel, 0f, distMissedXZ, !isNoBall);
+                return;
+            }
+
+            // Untouched delivery passing behind the keeper's deep fast-bowling stance (Z < -19.5m)
+            if (pos.z < -19.5f)
             {
                 float checkX = _crossedCrease ? _xAtBattingCrease : pos.x;
                 bool isWide = Mathf.Abs(checkX) > 0.75f;
@@ -152,6 +190,14 @@ public class BallOutcomeTracker : MonoBehaviour
         if (CricketGameManager.Instance != null)
         {
             CricketGameManager.Instance.RegisterRuns(runs, banner, exitKmh, shotDistanceM, isLegal);
+        }
+
+        if (FieldingManager.Instance != null)
+        {
+            Vector3 shotDirXZ = _wasHitByBat
+                ? new Vector3(transform.position.x - _hitOrigin.x, 0f, transform.position.z - _hitOrigin.z)
+                : Vector3.zero;
+            FieldingManager.Instance.RecordDeliveryResult(_wasHitByBat, shotDirXZ, runs);
         }
 
         // Destroy ball cleanly after a short visual linger

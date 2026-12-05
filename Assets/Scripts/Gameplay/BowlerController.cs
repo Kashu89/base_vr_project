@@ -13,11 +13,13 @@ public class BowlerController : MonoBehaviour
     public enum BowlerStyle
     {
         RightArmFast,
+        RightArmSpin,
         LeftArmSpin
     }
 
-    [Header("Bowler Style (Transfer Opponent Support)")]
+    [Header("Bowler Style (Fast vs Spin)")]
     public BowlerStyle bowlerStyle = BowlerStyle.RightArmFast;
+    public bool IsSpinBowler => bowlerStyle != BowlerStyle.RightArmFast;
 
     [Header("Dependencies")]
     public BallSpawner ballSpawner;
@@ -37,7 +39,7 @@ public class BowlerController : MonoBehaviour
     [Header("Delivery Loop & Controls")]
     [Tooltip("If enabled, automatically bowls every interval seconds")]
     public bool autoRepeatDeliveries = true;
-    public float deliveryInterval = 5.0f;
+    public float deliveryInterval = 15.0f;
     public KeyCode manualBowlKey = KeyCode.Space;
 
     [Header("Run-Up Settings")]
@@ -111,6 +113,13 @@ public class BowlerController : MonoBehaviour
 
         while (true)
         {
+            // Never start next ball while keeper is returning ball OR fielders are still jogging to their marks
+            while ((WicketKeeperController.Instance != null && WicketKeeperController.Instance.IsReturningBallToBowler) ||
+                   (FieldingManager.Instance != null && !FieldingManager.Instance.AreAllFieldersSet()))
+            {
+                yield return null;
+            }
+
             if (!_isBowling)
             {
                 StartDelivery();
@@ -121,7 +130,13 @@ public class BowlerController : MonoBehaviour
 
     public void CycleBowlerStyle()
     {
-        SetBowlerStyle(bowlerStyle == BowlerStyle.RightArmFast ? BowlerStyle.LeftArmSpin : BowlerStyle.RightArmFast);
+        BowlerStyle next = bowlerStyle switch
+        {
+            BowlerStyle.RightArmFast => BowlerStyle.RightArmSpin,
+            BowlerStyle.RightArmSpin => BowlerStyle.LeftArmSpin,
+            _ => BowlerStyle.RightArmFast
+        };
+        SetBowlerStyle(next);
     }
 
     public void SetBowlerStyle(BowlerStyle style)
@@ -142,19 +157,34 @@ public class BowlerController : MonoBehaviour
                 ballSpawner.swingType = BallSpawner.SwingType.Outswing;
             }
         }
+        else if (style == BowlerStyle.RightArmSpin)
+        {
+            // Classic Right-Arm Off/Leg Spinner: short 4-step walk-up from 23.2m
+            bowlerMarkPosition = new Vector3(0.55f, 0f, 23.2f);
+            deliveryCreasePosition = new Vector3(0.55f, 0f, 20.2f);
+            followThroughPosition = new Vector3(0.95f, 0f, 19.0f);
+            runUpSpeed = 3.2f;
+            if (bowlerVisualRoot != null) bowlerVisualRoot.localScale = Vector3.one;
+
+            if (ballSpawner != null)
+            {
+                ballSpawner.deliverySpeedKmh = 86f;
+                ballSpawner.swingType = BallSpawner.SwingType.OffSpin;
+            }
+        }
         else
         {
-            // Left-Arm Spin around the wicket (different kinematics & angle for PDF transfer tests)
-            bowlerMarkPosition = new Vector3(-0.65f, 0f, 23.8f);
+            // Left-Arm Spin around the wicket
+            bowlerMarkPosition = new Vector3(-0.65f, 0f, 23.2f);
             deliveryCreasePosition = new Vector3(-0.65f, 0f, 20.2f);
-            followThroughPosition = new Vector3(-1.35f, 0f, 18.2f);
-            runUpSpeed = 3.4f;
+            followThroughPosition = new Vector3(-1.10f, 0f, 19.0f);
+            runUpSpeed = 3.2f;
             if (bowlerVisualRoot != null) bowlerVisualRoot.localScale = new Vector3(-1f, 1f, 1f);
 
             if (ballSpawner != null)
             {
                 ballSpawner.deliverySpeedKmh = 88f;
-                ballSpawner.swingType = BallSpawner.SwingType.Inswing;
+                ballSpawner.swingType = BallSpawner.SwingType.OffSpin;
             }
         }
 
@@ -172,23 +202,52 @@ public class BowlerController : MonoBehaviour
     public void StartDelivery()
     {
         if (_isBowling) return;
+        if (WicketKeeperController.Instance != null && WicketKeeperController.Instance.IsReturningBallToBowler) return;
 
         _isBowling = true;
+        if (CrowdAudioManager.Instance != null)
+        {
+            CrowdAudioManager.Instance.OnBowlerRunUp();
+        }
         if (ballSpawner != null)
         {
+            if (BowlerAIAgent.Instance != null && BowlerAIAgent.Instance.aiEnabled)
+            {
+                BowlerAIAgent.Instance.PlanAndApplyNextDelivery(ballSpawner, this);
+            }
+            if (FieldingManager.Instance != null)
+            {
+                FieldingManager.Instance.OnBowlerPlanSelected(IsSpinBowler, ballSpawner.deliveryLength, ballSpawner.swingType);
+            }
             ballSpawner.PrepareBallInHand();
         }
 
-        // Check if a Mecanim Animator with valid Controller exists
+        // Hold bowler at top of mark until all 9 fielders & Wicket Keeper are settled in ReadyStance (MCC Rule)
+        if (_bowlingCoroutine != null) StopCoroutine(_bowlingCoroutine);
+        _bowlingCoroutine = StartCoroutine(WaitForFieldersThenDeliverRoutine());
+    }
+
+    private IEnumerator WaitForFieldersThenDeliverRoutine()
+    {
+        float waitTimer = 0f;
+        while (FieldingManager.Instance != null && !FieldingManager.Instance.AreAllFieldersSet() && waitTimer < 5.0f)
+        {
+            waitTimer += Time.deltaTime;
+            yield return null;
+        }
+
+        if (CrowdAudioManager.Instance != null)
+        {
+            CrowdAudioManager.Instance.OnBowlerRunUp();
+        }
+
         if (_animator != null && _animator.runtimeAnimatorController != null)
         {
             _animator.SetTrigger(runUpTrigger);
         }
         else
         {
-            // Run fully procedural athletic run-up & windmill arm delivery
-            if (_bowlingCoroutine != null) StopCoroutine(_bowlingCoroutine);
-            _bowlingCoroutine = StartCoroutine(ProceduralDeliveryRoutine());
+            yield return StartCoroutine(IsSpinBowler ? ProceduralSpinDeliveryRoutine() : ProceduralDeliveryRoutine());
         }
     }
 
@@ -414,6 +473,153 @@ public class BowlerController : MonoBehaviour
             ballSpawner.PrepareBallInHand();
         }
 
+        _isBowling = false;
+    }
+
+    /// <summary>
+    /// Procedural Spin Bowling kinematics: Smooth 4-step walk-in -> Side-on coil -> Round-arm wrist-spin flick -> Upright pivot follow-through.
+    /// </summary>
+    private IEnumerator ProceduralSpinDeliveryRoutine()
+    {
+        transform.position = bowlerMarkPosition;
+        transform.rotation = Quaternion.Euler(0f, 180f, 0f);
+
+        float distance = Vector3.Distance(bowlerMarkPosition, deliveryCreasePosition);
+        float walkDuration = Mathf.Max(0.95f, distance / Mathf.Max(2.5f, runUpSpeed));
+        if (TemporalOcclusionManager.Instance != null)
+        {
+            TemporalOcclusionManager.Instance.NotifyRunUpStarted(walkDuration + 0.16f);
+        }
+
+        // 1. Smooth Rhythmic Spin Walk-In (hands cupped together near chest)
+        float elapsed = 0f;
+        while (elapsed < walkDuration)
+        {
+            elapsed += Time.deltaTime;
+            float t = Mathf.Clamp01(elapsed / walkDuration);
+
+            transform.position = Vector3.Lerp(bowlerMarkPosition, deliveryCreasePosition, Mathf.SmoothStep(0f, 1f, t));
+
+            float stepFreq = 10f;
+            float bob = Mathf.Abs(Mathf.Sin(elapsed * stepFreq)) * 0.035f;
+            if (bowlerVisualRoot != null) bowlerVisualRoot.localPosition = new Vector3(0f, bob, 0f);
+
+            // Coil side-on in final 30% of walk-in
+            float coilT = t > 0.70f ? (t - 0.70f) / 0.30f : 0f;
+            if (torsoPivot != null) torsoPivot.localRotation = Quaternion.Euler(6f, Mathf.Lerp(0f, -52f, coilT), 0f);
+            if (headPivot != null) headPivot.localRotation = Quaternion.Euler(-4f, Mathf.Lerp(0f, 48f, coilT), 0f);
+
+            float legPhase = Mathf.Sin(elapsed * stepFreq);
+            if (leftLegTransform != null && rightLegTransform != null)
+            {
+                leftLegTransform.localRotation = Quaternion.Euler(legPhase * 22f, 0f, 0f);
+                rightLegTransform.localRotation = Quaternion.Euler(-legPhase * 22f, 0f, 0f);
+            }
+            if (leftKneePivot != null && rightKneePivot != null)
+            {
+                leftKneePivot.localRotation = Quaternion.Euler(Mathf.Max(0f, -legPhase) * 28f, 0f, 0f);
+                rightKneePivot.localRotation = Quaternion.Euler(Mathf.Max(0f, legPhase) * 28f, 0f, 0f);
+            }
+
+            if (bowlingArmPivot != null) bowlingArmPivot.localRotation = Quaternion.Euler(Mathf.Lerp(-45f, -125f, coilT), 0f, -18f * coilT);
+            if (bowlingElbowPivot != null) bowlingElbowPivot.localRotation = Quaternion.Euler(Mathf.Lerp(82f, 18f, coilT), 0f, 0f);
+            if (nonBowlingArmPivot != null) nonBowlingArmPivot.localRotation = Quaternion.Euler(Mathf.Lerp(-38f, -95f, coilT), 0f, 0f);
+            if (nonBowlingElbowPivot != null) nonBowlingElbowPivot.localRotation = Quaternion.Euler(78f, 0f, 0f);
+
+            yield return null;
+        }
+
+        // 2. Side-On Spin Pivot & Round-Arm Wrist Flick Release
+        if (leftLegTransform != null && rightLegTransform != null)
+        {
+            leftLegTransform.localRotation = Quaternion.Euler(-24f, 0f, 0f);
+            rightLegTransform.localRotation = Quaternion.Euler(26f, 0f, 0f);
+        }
+        if (leftKneePivot != null && rightKneePivot != null)
+        {
+            leftKneePivot.localRotation = Quaternion.Euler(14f, 0f, 0f);
+            rightKneePivot.localRotation = Quaternion.Euler(20f, 0f, 0f);
+        }
+
+        float spinArmDuration = 0.28f;
+        float armElapsed = 0f;
+        bool hasReleased = false;
+
+        while (armElapsed < spinArmDuration)
+        {
+            armElapsed += Time.deltaTime;
+            float t = Mathf.Clamp01(armElapsed / spinArmDuration);
+
+            // Uncoil hips & shoulders smoothly toward batsman
+            if (torsoPivot != null)
+            {
+                torsoPivot.localRotation = Quaternion.Lerp(
+                    Quaternion.Euler(8f, -52f, -8f),
+                    Quaternion.Euler(18f, 22f, -10f), t);
+            }
+            if (headPivot != null)
+            {
+                headPivot.localRotation = Quaternion.Lerp(
+                    Quaternion.Euler(-6f, 48f, 6f),
+                    Quaternion.Euler(-14f, -18f, 8f), t);
+            }
+            if (nonBowlingArmPivot != null)
+            {
+                nonBowlingArmPivot.localRotation = Quaternion.Lerp(
+                    Quaternion.Euler(-95f, 0f, 0f),
+                    Quaternion.Euler(18f, 25f, 12f), t);
+            }
+
+            // Round-arm spin arc (-125 -> 0 -> +115) with sharp wrist-spin imparting revs
+            float armAngle = Mathf.Lerp(-125f, 115f, t);
+            if (bowlingArmPivot != null) bowlingArmPivot.localRotation = Quaternion.Euler(armAngle, 0f, -20f);
+            if (bowlingElbowPivot != null) bowlingElbowPivot.localRotation = Quaternion.Euler(12f, 0f, 0f);
+            if (bowlingWristPivot != null)
+            {
+                float wristTwist = Mathf.Lerp(-30f, 45f, t);
+                bowlingWristPivot.localRotation = Quaternion.Euler(wristTwist, 35f * t, 0f);
+            }
+
+            if (!hasReleased && t >= 0.54f)
+            {
+                hasReleased = true;
+                AnimEvent_ReleaseBall();
+            }
+
+            yield return null;
+        }
+
+        if (!hasReleased) AnimEvent_ReleaseBall();
+
+        // 3. Balanced Upright Spin Follow-Through
+        float followElapsed = 0f;
+        float followDuration = 0.75f;
+        Vector3 releasePos = transform.position;
+        while (followElapsed < followDuration)
+        {
+            followElapsed += Time.deltaTime;
+            float t = Mathf.Clamp01(followElapsed / followDuration);
+            transform.position = Vector3.Lerp(releasePos, followThroughPosition, Mathf.SmoothStep(0f, 1f, t));
+            yield return null;
+        }
+
+        yield return new WaitForSeconds(1.2f);
+
+        transform.position = bowlerMarkPosition;
+        if (bowlingArmPivot != null) bowlingArmPivot.localRotation = Quaternion.Euler(-165f, 0f, 0f);
+        if (bowlingElbowPivot != null) bowlingElbowPivot.localRotation = Quaternion.identity;
+        if (bowlingWristPivot != null) bowlingWristPivot.localRotation = Quaternion.identity;
+        if (nonBowlingArmPivot != null) nonBowlingArmPivot.localRotation = Quaternion.identity;
+        if (nonBowlingElbowPivot != null) nonBowlingElbowPivot.localRotation = Quaternion.identity;
+        if (torsoPivot != null) torsoPivot.localRotation = Quaternion.identity;
+        if (headPivot != null) headPivot.localRotation = Quaternion.identity;
+        if (leftLegTransform != null) leftLegTransform.localRotation = Quaternion.identity;
+        if (rightLegTransform != null) rightLegTransform.localRotation = Quaternion.identity;
+        if (leftKneePivot != null) leftKneePivot.localRotation = Quaternion.identity;
+        if (rightKneePivot != null) rightKneePivot.localRotation = Quaternion.identity;
+        if (bowlerVisualRoot != null) bowlerVisualRoot.localPosition = Vector3.zero;
+
+        if (ballSpawner != null) ballSpawner.PrepareBallInHand();
         _isBowling = false;
     }
 

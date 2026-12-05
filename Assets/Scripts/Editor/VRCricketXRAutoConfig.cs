@@ -18,7 +18,7 @@ using UnityEngine.XR.OpenXR.Features.Interactions;
 public static class VRCricketXRAutoConfig
 {
     private const string OpenXRLoaderTypeName = "UnityEngine.XR.OpenXR.OpenXRLoader";
-    private const string SessionKey = "VRCricket_OpenXR_Configured_v3";
+    private const string SessionKey = "VRCricket_OpenXR_Configured_v4";
 
     static VRCricketXRAutoConfig()
     {
@@ -166,6 +166,8 @@ public static class VRCricketXRAutoConfig
         EnableProfile(targetGroup, HTCViveControllerProfile.featureId);
         EnableProfile(targetGroup, MicrosoftMotionControllerProfile.featureId);
         EnableProfile(targetGroup, KHRSimpleControllerProfile.featureId);
+        // Enable OpenXR Eye Gaze Interaction Profile (XR_EXT_eye_gaze_interaction) for Vive Pro Eye / Quest Pro
+        EnableProfile(targetGroup, EyeGazeInteraction.featureId);
 
         EditorUtility.SetDirty(perBuildTarget);
         if (generalSettings != null) EditorUtility.SetDirty(generalSettings);

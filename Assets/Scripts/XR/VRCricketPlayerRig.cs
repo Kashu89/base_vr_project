@@ -65,6 +65,11 @@ public class VRCricketPlayerRig : MonoBehaviour
         RecenterAtCrease();
         EvaluateHmdVsSimulator();
         EnsureDesktopMonitorCamera();
+
+        if (GetComponent<VRBatsmanAvatarController>() == null)
+        {
+            gameObject.AddComponent<VRBatsmanAvatarController>();
+        }
     }
 
     private void Update()
@@ -188,6 +193,9 @@ public class VRCricketPlayerRig : MonoBehaviour
         _desktopMonitorCamera.farClipPlane = 1000f;
         _desktopMonitorCamera.depth = 5f;
         _desktopMonitorCamera.stereoTargetEye = StereoTargetEyeMask.None;
+        int headLayer = LayerMask.NameToLayer("PlayerHead");
+        if (headLayer == -1) headLayer = 14;
+        _desktopMonitorCamera.cullingMask &= ~(1 << headLayer);
 
         var uacd = monObj.AddComponent<UniversalAdditionalCameraData>();
         uacd.allowXRRendering = false;
@@ -217,6 +225,11 @@ public class VRCricketPlayerRig : MonoBehaviour
         else
         {
             transform.position = new Vector3(guardX, floorYOffset, guardZ);
+        }
+
+        if (VRBatsmanAvatarController.Instance != null)
+        {
+            VRBatsmanAvatarController.Instance.CalibratePlayerHeight();
         }
     }
 

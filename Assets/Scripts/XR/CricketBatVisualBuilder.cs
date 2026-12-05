@@ -60,19 +60,6 @@ public static class CricketBatVisualBuilder
         gripVisual.transform.SetParent(visualsRoot.transform, false);
         gripVisual.AddComponent<MeshFilter>().sharedMesh = BuildHandleGripMesh();
         gripVisual.AddComponent<MeshRenderer>().sharedMaterial = GetOrCreateGripMaterial();
-
-        // 3. Pro Cricket Batting-Glove Hands (V-Grip for both Right-Handed and Left-Handed stances)
-        GameObject topGloveRH = BuildBattingGloveHand("TopGlove_RH", visualsRoot.transform, 0.80f, true);
-        topGloveRH.SetActive(false);
-
-        GameObject bottomGloveRH = BuildBattingGloveHand("BottomGlove_RH", visualsRoot.transform, 0.65f, false);
-        bottomGloveRH.SetActive(false);
-
-        GameObject topGloveLH = BuildBattingGloveHand("TopGlove_LH", visualsRoot.transform, 0.80f, false);
-        topGloveLH.SetActive(false);
-
-        GameObject bottomGloveLH = BuildBattingGloveHand("BottomGlove_LH", visualsRoot.transform, 0.65f, true);
-        bottomGloveLH.SetActive(false);
     }
 
     private static Mesh BuildSculptedBladeMesh()

@@ -1,5 +1,8 @@
 using UnityEngine;
 using UnityEngine.UI;
+using UnityEngine.XR.Interaction.Toolkit.Interactors;
+using UnityEngine.XR.Interaction.Toolkit.Interactors.Casters;
+using UnityEngine.XR.Interaction.Toolkit.Interactors.Visuals;
 using UnityEngine.XR.Interaction.Toolkit.UI;
 
 /// <summary>
@@ -14,6 +17,10 @@ public class VRScoreboardUI : MonoBehaviour
 
     private Text _standStatusText;
     private Text _standPresetBtnText;
+    private Text _fieldingPresetBtnText;
+    private Text _dayNightBtnText;
+    private Image _fastBowlerBtnImg;
+    private Image _spinBowlerBtnImg;
     private Text _speedMeterValueText;
     private Text _speedMeterTierText;
     private Image _speedMeterBarFill;
@@ -31,10 +38,24 @@ public class VRScoreboardUI : MonoBehaviour
         BuildJumbotronCanvas();
         BuildVRCreaseControlStand();
         BuildVRSpeedMeterStand();
+        ConfigureLongRangeVRRays();
+        Invoke(nameof(ConfigureLongRangeVRRays), 1.0f);
 
         if (CricketGameManager.Instance != null)
         {
             CricketGameManager.Instance.OnScoreChanged += RefreshUI;
+        }
+        if (BowlerAIAgent.Instance != null)
+        {
+            BowlerAIAgent.Instance.OnAIDecisionGenerated += OnBowlerAIDecided;
+        }
+        if (FieldingManager.Instance != null)
+        {
+            FieldingManager.Instance.OnPresetChanged += OnFieldingPresetChanged;
+        }
+        if (StadiumBuilder.Instance != null)
+        {
+            StadiumBuilder.Instance.OnNightModeChanged += OnNightModeChanged;
         }
         RefreshUI();
     }
@@ -45,6 +66,37 @@ public class VRScoreboardUI : MonoBehaviour
         {
             CricketGameManager.Instance.OnScoreChanged -= RefreshUI;
         }
+        if (BowlerAIAgent.Instance != null)
+        {
+            BowlerAIAgent.Instance.OnAIDecisionGenerated -= OnBowlerAIDecided;
+        }
+        if (FieldingManager.Instance != null)
+        {
+            FieldingManager.Instance.OnPresetChanged -= OnFieldingPresetChanged;
+        }
+        if (StadiumBuilder.Instance != null)
+        {
+            StadiumBuilder.Instance.OnNightModeChanged -= OnNightModeChanged;
+        }
+    }
+
+    private void OnFieldingPresetChanged(FieldingManager.FieldingPreset preset)
+    {
+        RefreshUI();
+    }
+
+    private void OnNightModeChanged(bool isNight)
+    {
+        RefreshUI();
+    }
+
+    private void OnBowlerAIDecided(BowlerAIAgent.BowlerAIDecision decision, string json)
+    {
+        if (CricketGameManager.Instance != null && BowlerAIAgent.Instance != null && BowlerAIAgent.Instance.aiControlsSpeed)
+        {
+            CricketGameManager.Instance.selectedDeliverySpeedKmh = decision.speedKmh;
+        }
+        RefreshUI();
     }
 
     private void BuildJumbotronCanvas()
@@ -82,80 +134,171 @@ public class VRScoreboardUI : MonoBehaviour
 
     private void BuildVRCreaseControlStand()
     {
-        GameObject standObj = new GameObject("VR_Crease_Control_Stand");
-        standObj.transform.position = new Vector3(-1.45f, 1.05f, 2.15f);
-        standObj.transform.rotation = Quaternion.Euler(12f, -35f, 0f);
+        // Mount flush onto the upper-tier Stadium Jumbotron screen (detached from player rig / near-field stand)
+        GameObject targetJumbotron = GameObject.Find("Jumbotron_LeftWing");
+        if (targetJumbotron == null) targetJumbotron = GameObject.Find("Main_Scoreboard_Jumbotron");
 
-        // Stand Pole
-        GameObject pole = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
-        pole.name = "Stand_Pole";
-        pole.transform.SetParent(standObj.transform, false);
-        pole.transform.localPosition = new Vector3(0f, -0.55f, 0.05f);
-        pole.transform.localScale = new Vector3(0.04f, 0.50f, 0.04f);
-        Destroy(pole.GetComponent<Collider>());
-
-        // World-Space Interactive Canvas for VR Ray Clicking
         GameObject canvasObj = new GameObject("VR_Control_Canvas");
-        canvasObj.transform.SetParent(standObj.transform, false);
+        int uiLayer = LayerMask.NameToLayer("UI");
+        if (uiLayer == -1) uiLayer = 5;
+
+        if (targetJumbotron != null)
+        {
+            canvasObj.transform.SetParent(targetJumbotron.transform, false);
+            // Screen_Face is at local Z = -0.61 facing the crease; offset +0.05m toward crease (-0.66) to prevent Z-fighting
+            canvasObj.transform.localPosition = new Vector3(0f, 0f, -0.66f);
+            canvasObj.transform.localRotation = Quaternion.identity;
+        }
+        else
+        {
+            canvasObj.transform.position = new Vector3(-42f, 17.8f, 65.06f);
+            canvasObj.transform.rotation = Quaternion.LookRotation(canvasObj.transform.position - new Vector3(0f, 1.7f, 1.22f));
+        }
 
         Canvas canvas = canvasObj.AddComponent<Canvas>();
         canvas.renderMode = RenderMode.WorldSpace;
+        canvas.worldCamera = Camera.main;
         canvasObj.AddComponent<TrackedDeviceGraphicRaycaster>();
 
+        // Widescreen Jumbotron dimensions: 1100x520 * 0.0172 = 18.92m x 8.94m (~94% of 20m x 9.5m screen face)
         RectTransform rt = canvas.GetComponent<RectTransform>();
-        rt.sizeDelta = new Vector2(560f, 520f);
-        rt.localScale = new Vector3(0.0014f, 0.0014f, 0.0014f);
+        rt.sizeDelta = new Vector2(1100f, 520f);
+        rt.localScale = new Vector3(0.0172f, 0.0172f, 0.0172f);
 
         GameObject bgObj = new GameObject("PanelBG");
         bgObj.transform.SetParent(canvasObj.transform, false);
         Image bg = bgObj.AddComponent<Image>();
-        bg.color = new Color(0.06f, 0.09f, 0.16f, 0.92f);
+        bg.color = new Color(0.05f, 0.08f, 0.15f, 0.96f);
         RectTransform bgRt = bgObj.GetComponent<RectTransform>();
         bgRt.anchorMin = Vector2.zero;
         bgRt.anchorMax = Vector2.one;
         bgRt.offsetMin = Vector2.zero;
         bgRt.offsetMax = Vector2.zero;
 
-        CreateText(canvasObj.transform, "Title", new Vector2(0f, 215f), new Vector2(520f, 55f), 28, FontStyle.Bold, new Color(0.35f, 0.9f, 1f), "VR CRICKET CONTROLS");
-        _standStatusText = CreateText(canvasObj.transform, "Status", new Vector2(0f, 155f), new Vector2(520f, 70f), 22, FontStyle.Bold, Color.white);
+        // Large, high-contrast header & live status readable from 65-75m away at the batting crease
+        CreateText(canvasObj.transform, "Title", new Vector2(-110f, 218f), new Vector2(820f, 58f), 46, FontStyle.Bold, new Color(0.35f, 0.92f, 1f), "VR CRICKET CONTROLS");
+        CreateVRButton(canvasObj.transform, "EyeLabBtn", new Vector2(416f, 216f), new Vector2(196f, 54f), new Color(0.18f, 0.48f, 0.68f), "EYE LAB [E]", () =>
+        {
+            if (EyeTrackingLabUI.Instance != null) EyeTrackingLabUI.Instance.TogglePanel();
+        }, 22);
+        _standStatusText = CreateText(canvasObj.transform, "Status", new Vector2(0f, 158f), new Vector2(1040f, 52f), 34, FontStyle.Bold, Color.white);
 
-        CreateVRButton(canvasObj.transform, "BowlBtn", new Vector2(0f, 75f), new Vector2(460f, 64f), new Color(0.12f, 0.58f, 0.25f), "BOWL NEXT BALL [SPACE]", () =>
+        // Row 1: Fast Bowler | Spin Bowler | Bowl Next Ball
+        Text fastLbl = CreateVRButton(canvasObj.transform, "FastBowlerBtn", new Vector2(-345f, 76f), new Vector2(320f, 82f), new Color(0.14f, 0.62f, 0.28f), "FAST BOWLER", () =>
+        {
+            if (CricketGameManager.Instance != null) CricketGameManager.Instance.SetSpinBowlerActive(false);
+        }, 30);
+        _fastBowlerBtnImg = fastLbl.transform.parent.GetComponent<Image>();
+
+        Text spinLbl = CreateVRButton(canvasObj.transform, "SpinBowlerBtn", new Vector2(0f, 76f), new Vector2(320f, 82f), new Color(0.18f, 0.24f, 0.36f), "SPIN BOWLER [S]", () =>
+        {
+            if (CricketGameManager.Instance != null) CricketGameManager.Instance.SetSpinBowlerActive(true);
+        }, 30);
+        _spinBowlerBtnImg = spinLbl.transform.parent.GetComponent<Image>();
+
+        CreateVRButton(canvasObj.transform, "BowlBtn", new Vector2(345f, 76f), new Vector2(320f, 82f), new Color(0.12f, 0.58f, 0.25f), "BOWL NEXT [SPACE]", () =>
         {
             if (CricketGameManager.Instance != null) CricketGameManager.Instance.BowlNextBall();
-        });
+        }, 28);
 
-        _standPresetBtnText = CreateVRButton(canvasObj.transform, "PresetBtn", new Vector2(0f, 0f), new Vector2(460f, 60f), new Color(0.16f, 0.36f, 0.65f), "DELIVERY: 140 km/h Outswing [T]", () =>
+        // Row 2: AI Tactical Readout + AI Toggle + Fielding Preset Switcher (POWERPLAY / BALANCED / DEATH)
+        _standPresetBtnText = CreateVRButton(canvasObj.transform, "PresetBtn", new Vector2(-255f, -24f), new Vector2(500f, 82f), new Color(0.16f, 0.36f, 0.65f), "AI: Outswing • Fourth Stump", () =>
         {
             if (CricketGameManager.Instance != null) CricketGameManager.Instance.CycleDeliveryPreset();
-        });
+        }, 26);
 
-        CreateVRButton(canvasObj.transform, "EquipBatBtn", new Vector2(-118f, -78f), new Vector2(220f, 58f), new Color(0.65f, 0.42f, 0.12f), "HOLD BAT [G]", () =>
+        CreateVRButton(canvasObj.transform, "AIToggleBtn", new Vector2(90f, -24f), new Vector2(160f, 82f), new Color(0.14f, 0.52f, 0.44f), "AI [A]", () =>
+        {
+            if (CricketGameManager.Instance != null) CricketGameManager.Instance.ToggleBowlerAI();
+        }, 30);
+
+        _fieldingPresetBtnText = CreateVRButton(canvasObj.transform, "FieldingPresetBtn", new Vector2(345f, -24f), new Vector2(320f, 82f), new Color(0.46f, 0.24f, 0.62f), "FIELDING: BALANCED", () =>
+        {
+            if (FieldingManager.Instance != null) FieldingManager.Instance.CycleFieldingPreset();
+        }, 26);
+
+        // Row 3: Hold Bat | Take Guard | Switch RH/LH | MODE: DAY/NIGHT | Reset Match
+        CreateVRButton(canvasObj.transform, "EquipBatBtn", new Vector2(-416f, -124f), new Vector2(196f, 82f), new Color(0.65f, 0.42f, 0.12f), "HOLD BAT [G]", () =>
         {
             if (CricketGameManager.Instance != null) CricketGameManager.Instance.SummonOrEquipBat();
-        });
+        }, 23);
 
-        CreateVRButton(canvasObj.transform, "GuardBtn", new Vector2(118f, -78f), new Vector2(220f, 58f), new Color(0.30f, 0.36f, 0.52f), "TAKE GUARD [R]", () =>
+        CreateVRButton(canvasObj.transform, "GuardBtn", new Vector2(-208f, -124f), new Vector2(196f, 82f), new Color(0.30f, 0.36f, 0.52f), "TAKE GUARD [R]", () =>
         {
             if (CricketGameManager.Instance != null) CricketGameManager.Instance.RecenterBatsman();
-        });
+        }, 23);
 
-        CreateVRButton(canvasObj.transform, "StanceBtn", new Vector2(-118f, -152f), new Vector2(220f, 56f), new Color(0.28f, 0.28f, 0.36f), "SWITCH RH/LH", () =>
+        CreateVRButton(canvasObj.transform, "StanceBtn", new Vector2(0f, -124f), new Vector2(196f, 82f), new Color(0.28f, 0.28f, 0.36f), "SWITCH RH/LH", () =>
         {
             var rig = FindAnyObjectByType<VRCricketPlayerRig>();
             if (rig != null) rig.ToggleStance();
-        });
+        }, 23);
 
-        CreateVRButton(canvasObj.transform, "ResetBtn", new Vector2(118f, -152f), new Vector2(220f, 56f), new Color(0.60f, 0.16f, 0.16f), "RESET MATCH", () =>
+        _dayNightBtnText = CreateVRButton(canvasObj.transform, "DayNightBtn", new Vector2(208f, -124f), new Vector2(196f, 82f), new Color(0.14f, 0.34f, 0.62f), "MODE: DAY", () =>
+        {
+            if (StadiumBuilder.Instance != null) StadiumBuilder.Instance.ToggleDayNightMode();
+        }, 24);
+
+        CreateVRButton(canvasObj.transform, "ResetBtn", new Vector2(416f, -124f), new Vector2(196f, 82f), new Color(0.60f, 0.16f, 0.16f), "RESET MATCH", () =>
         {
             if (CricketGameManager.Instance != null) CricketGameManager.Instance.ResetMatch();
-        });
+        }, 23);
 
-        CreateText(canvasObj.transform, "SimHint", new Vector2(0f, -220f), new Vector2(520f, 45f), 17, FontStyle.Italic, new Color(0.8f, 0.85f, 0.9f), "VR: Grab Bat with Grip | PC Sim: Hold [G] to Equip, Move Mouse to Swing");
+        CreateText(canvasObj.transform, "SimHint", new Vector2(0f, -210f), new Vector2(1040f, 44f), 25, FontStyle.Italic, new Color(0.82f, 0.88f, 0.95f), "VR: Laser & Trigger  |  Keys: [S] Fast/Spin • [G] Bat • [Space] Bowl • [E] Eye Lab • [F5] Cal • [F6] 74-Pt");
 
-        AdjustVRMenuDisplay adjust = standObj.AddComponent<AdjustVRMenuDisplay>();
-        adjust.uiCanvasTransform = canvasObj.transform;
-        adjust.backwardOffset = 1.5f;
-        adjust.standMeshRenderer = pole.GetComponent<Renderer>();
+        SetLayerRecursively(canvasObj, uiLayer);
+    }
+
+    /// <summary>
+    /// Extends all VR ray/laser interactors to >= 180m and enables UI layer interaction
+    /// so the batsman can point and click buttons on the 70m-away Stadium Jumbotron from the crease.
+    /// </summary>
+    private void ConfigureLongRangeVRRays()
+    {
+        const float minJumbotronRayDistance = 180f;
+        int uiLayer = LayerMask.NameToLayer("UI");
+        if (uiLayer == -1) uiLayer = 5;
+        int uiBit = 1 << uiLayer;
+
+        XRRayInteractor[] rayInteractors = FindObjectsByType<XRRayInteractor>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+        foreach (var ray in rayInteractors)
+        {
+            ray.enableUIInteraction = true;
+            if (ray.maxRaycastDistance < minJumbotronRayDistance)
+                ray.maxRaycastDistance = minJumbotronRayDistance;
+            ray.raycastMask |= uiBit;
+        }
+
+        NearFarInteractor[] nearFarInteractors = FindObjectsByType<NearFarInteractor>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+        foreach (var nfi in nearFarInteractors)
+        {
+            nfi.enableUIInteraction = true;
+        }
+
+        CurveInteractionCaster[] curveCasters = FindObjectsByType<CurveInteractionCaster>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+        foreach (var caster in curveCasters)
+        {
+            if (caster.castDistance < minJumbotronRayDistance)
+                caster.castDistance = minJumbotronRayDistance;
+            caster.raycastMask |= uiBit;
+        }
+
+        XRInteractorLineVisual[] lineVisuals = FindObjectsByType<XRInteractorLineVisual>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+        foreach (var visual in lineVisuals)
+        {
+            if (visual.lineLength < minJumbotronRayDistance)
+                visual.lineLength = minJumbotronRayDistance;
+        }
+    }
+
+    private void SetLayerRecursively(GameObject obj, int layer)
+    {
+        if (obj == null) return;
+        obj.layer = layer;
+        foreach (Transform child in obj.transform)
+        {
+            SetLayerRecursively(child.gameObject, layer);
+        }
     }
 
     private void BuildVRSpeedMeterStand()
@@ -268,7 +411,7 @@ public class VRScoreboardUI : MonoBehaviour
         return txt;
     }
 
-    private Text CreateVRButton(Transform parent, string name, Vector2 pos, Vector2 size, Color btnColor, string label, UnityEngine.Events.UnityAction onClick)
+    private Text CreateVRButton(Transform parent, string name, Vector2 pos, Vector2 size, Color btnColor, string label, UnityEngine.Events.UnityAction onClick, int fontSize = 20)
     {
         GameObject btnObj = new GameObject(name);
         btnObj.transform.SetParent(parent, false);
@@ -284,7 +427,7 @@ public class VRScoreboardUI : MonoBehaviour
         rt.anchoredPosition = pos;
         rt.sizeDelta = size;
 
-        return CreateText(btnObj.transform, "Label", Vector2.zero, size - new Vector2(12f, 8f), 20, FontStyle.Bold, Color.white, label);
+        return CreateText(btnObj.transform, "Label", Vector2.zero, size - new Vector2(12f, 8f), fontSize, FontStyle.Bold, Color.white, label);
     }
 
     public void RefreshUI()
@@ -305,7 +448,40 @@ public class VRScoreboardUI : MonoBehaviour
             _standStatusText.text = $"{gm.runs}/{gm.wickets} ({gm.OversFormatted} ov)  •  {gm.lastOutcomeBanner}";
 
         if (_standPresetBtnText != null)
-            _standPresetBtnText.text = $"DELIVERY: {gm.GetPresetLabel(gm.currentPreset)} [T]";
+        {
+            var ai = BowlerAIAgent.Instance;
+            if (ai != null && ai.aiEnabled && ai.lastDecision != null)
+            {
+                _standPresetBtnText.text = $"AI: {ai.lastDecision.deliveryType} • {ai.lastDecision.targetLine}";
+            }
+            else
+            {
+                _standPresetBtnText.text = $"PRESET: {gm.GetPresetLabel(gm.currentPreset)} [T]";
+            }
+        }
+
+        bool isSpinActive = gm.bowlerController != null && gm.bowlerController.IsSpinBowler;
+        if (_fastBowlerBtnImg != null)
+        {
+            _fastBowlerBtnImg.color = !isSpinActive
+                ? new Color(0.92f, 0.52f, 0.12f)
+                : new Color(0.18f, 0.24f, 0.36f);
+        }
+        if (_spinBowlerBtnImg != null)
+        {
+            _spinBowlerBtnImg.color = isSpinActive
+                ? new Color(0.16f, 0.72f, 0.85f)
+                : new Color(0.18f, 0.24f, 0.36f);
+        }
+
+        if (_fieldingPresetBtnText != null && FieldingManager.Instance != null)
+        {
+            _fieldingPresetBtnText.text = $"FIELDING: {FieldingManager.Instance.GetPresetDisplayName()}";
+        }
+        if (_dayNightBtnText != null && StadiumBuilder.Instance != null)
+        {
+            _dayNightBtnText.text = StadiumBuilder.Instance.isNightMode ? "MODE: NIGHT" : "MODE: DAY";
+        }
 
         RefreshSpeedMeterUI(gm);
     }
